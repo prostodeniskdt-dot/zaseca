@@ -14,6 +14,7 @@ from aiogram.types import Update
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
+from bot import backups, config, db
 from bot.config import (
     ADMIN_GROUP_CHAT_ID,
     APP_HOST,
@@ -36,11 +37,10 @@ from bot.config import (
     WEBHOOK_URL,
 )
 from bot.handlers import setup_router
-from bot.ttk_data import ensure_ttk_file, load_ttk_store
 from bot.middlewares.auth import AuthMiddleware
 from bot.middlewares.session import SessionMiddleware
 from bot.shift_reminders import reminder_loop
-from bot.storage import flush_sessions
+from bot.ttk_data import ensure_ttk_file, load_ttk_store
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +238,7 @@ async def _start_polling_task() -> asyncio.Task[None]:
                 polling_timeout=int(POLLING_TIMEOUT_S),
                 handle_as_tasks=False,
                 handle_signals=False,
+                close_bot_session=False,
             )
         except TelegramConflictError:
             logger.error(
@@ -279,7 +280,7 @@ async def _run_polling_with_restart(
                 delay,
             )
         except Exception:
-            logger.warning("Polling-task завершился — будет перезапущен")
+            logger.exception("Polling-task завершился — будет перезапущен")
         finally:
             polling_task_holder["task"] = None
 
@@ -304,11 +305,12 @@ async def bootstrap_bot(
     polling_task_holder: dict[str, asyncio.Task[None] | None],
 ) -> None:
     """Инициализация Telegram в фоне — HTTP /health отвечает сразу."""
-    global _bot_ready, _update_mode
+    global _bot_ready
 
     while True:
         try:
             me = await _telegram_with_retry("get_me", bot.get_me)
+            await backups.initialize(bot)
             _bot_ready = True
             logger.info("Бот запущен: @%s (id=%s)", me.username, me.id)
 
@@ -325,10 +327,14 @@ async def bootstrap_bot(
 
             try:
                 chat = await bot.get_chat(ADMIN_GROUP_CHAT_ID)
-                chat_name = chat.title or getattr(chat, "full_name", None) or str(chat.id)
+                chat_name = (
+                    chat.title or getattr(chat, "full_name", None) or str(chat.id)
+                )
                 logger.info("Админ-группа доступна: %s (%s)", chat_name, chat.id)
             except Exception:
-                logger.exception("Не удалось проверить ADMIN_GROUP_CHAT_ID=%s", ADMIN_GROUP_CHAT_ID)
+                logger.exception(
+                    "Не удалось проверить ADMIN_GROUP_CHAT_ID=%s", ADMIN_GROUP_CHAT_ID
+                )
 
             if reminder_task_holder.get("task") is None:
                 reminder_task_holder["task"] = asyncio.create_task(reminder_loop(bot))
@@ -342,7 +348,9 @@ async def bootstrap_bot(
                     raise RuntimeError("WEBHOOK_BASE_URL не задан для режима webhook")
                 await _telegram_with_retry(
                     "set_webhook",
-                    lambda: _register_webhook(drop_pending=WEBHOOK_DROP_PENDING_UPDATES),
+                    lambda: _register_webhook(
+                        drop_pending=WEBHOOK_DROP_PENDING_UPDATES
+                    ),
                 )
                 return
 
@@ -386,6 +394,7 @@ async def bootstrap_bot(
 async def lifespan(app: FastAPI):
     reminder_holder: dict[str, asyncio.Task[None] | None] = {"task": None}
     polling_holder: dict[str, asyncio.Task[None] | None] = {"task": None}
+    backup_task = asyncio.create_task(backups.loop(bot))
     bootstrap_task = asyncio.create_task(bootstrap_bot(reminder_holder, polling_holder))
 
     mode_label = "polling" if USE_POLLING else "webhook" if USE_WEBHOOK else "auto"
@@ -412,10 +421,18 @@ async def lifespan(app: FastAPI):
             with contextlib.suppress(asyncio.CancelledError):
                 await reminder_task
 
-        try:
-            await flush_sessions()
-        except Exception:
-            logger.exception("Не удалось сбросить sessions.json перед выходом")
+        backup_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await backup_task
+        if (
+            _bot_ready
+            and config.BACKUP_CHAT_ID
+            and backups.last_revision != db.version()
+        ):
+            try:
+                await asyncio.wait_for(backups.send(bot), timeout=10)
+            except Exception:
+                logger.exception("Не удалось сохранить последнюю копию")
 
         if DELETE_WEBHOOK_ON_SHUTDOWN and _webhook_registered:
             try:
@@ -440,7 +457,9 @@ async def log_incoming_requests(request: Request, call_next: Any) -> Any:
 
 
 def _status_payload() -> dict[str, Any]:
-    receiving = _last_update_received_at is not None or _last_webhook_received_at is not None
+    receiving = (
+        _last_update_received_at is not None or _last_webhook_received_at is not None
+    )
     payload: dict[str, Any] = {
         "ok": _bot_ready and (_webhook_registered or _polling_active),
         "bot_ready": _bot_ready,
@@ -490,8 +509,14 @@ async def health_webhook() -> JSONResponse:
     try:
         info = await bot.get_webhook_info()
         last_error_date = _json_safe(info.last_error_date)
-        delivery_ok = _polling_active or _last_update_received_at is not None or (
-            info.url == WEBHOOK_URL and not info.last_error_message and not info.pending_update_count
+        delivery_ok = (
+            _polling_active
+            or _last_update_received_at is not None
+            or (
+                info.url == WEBHOOK_URL
+                and not info.last_error_message
+                and not info.pending_update_count
+            )
         )
         payload.update(
             {
@@ -517,15 +542,21 @@ async def telegram_webhook(request: Request) -> dict[str, bool]:
 
     if USE_POLLING or _polling_active or not WEBHOOK_SECRET_TOKEN:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    if not _bot_ready:
+        raise HTTPException(status_code=503)
     received = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
     if received != WEBHOOK_SECRET_TOKEN:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Invalid webhook secret"
+        )
 
     try:
         data = await request.json()
         update = Update.model_validate(data, context={"bot": bot})
     except Exception:
-        logger.exception("Webhook: некорректное тело запроса от %s", _client_ip(request))
+        logger.exception(
+            "Webhook: некорректное тело запроса от %s", _client_ip(request)
+        )
         return {"ok": True}
 
     _last_webhook_received_at = datetime.now(UTC).isoformat()

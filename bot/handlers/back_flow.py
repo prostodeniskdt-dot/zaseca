@@ -16,6 +16,9 @@ from bot.handlers.prompts import (
 
 
 async def apply_back(message: Message, session: dict[str, Any]) -> bool:
+    if session.pop("form", None):
+        await message.answer("Ввод отменён.")
+        return True
     flow = session.get("flow", "idle")
     if flow == "idle":
         await message.answer("Сейчас нечего откатывать — вы в главном меню.")
@@ -29,7 +32,9 @@ async def apply_back(message: Message, session: dict[str, Any]) -> bool:
             await send_opening_prompt(message, session)
             return True
         if session.get("step", 0) <= 0 and not session.get("opening"):
-            await message.answer("Вы на первом пункте открытия — дальше только /cancel.")
+            await message.answer(
+                "Вы на первом пункте открытия — дальше только /cancel."
+            )
             return True
         if session.get("opening"):
             session["opening"].pop()
@@ -91,6 +96,14 @@ async def apply_back(message: Message, session: dict[str, Any]) -> bool:
     if flow == "invoices_date":
         session["flow"] = "invoices_supplier"
         await send_invoices_prompt(message, session)
+        return True
+    if flow == "invoices_photos" and session.get("invoices", {}).get("details"):
+        if session["invoice_photos"]:
+            session["invoice_photos"].pop()
+            await send_invoices_prompt(message, session)
+        else:
+            session["flow"] = "idle"
+            await message.answer("Выберите накладные заново.")
         return True
     if flow == "invoices_photos":
         session["flow"] = "invoices_date"

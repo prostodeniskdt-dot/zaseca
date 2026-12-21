@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 @router.callback_query(F.data.startswith("line_rate:"))
 async def on_line_rate(callback: CallbackQuery, session: dict[str, Any]) -> None:
     if session.get("flow") != "line_rating":
-        await callback.answer("Сначала пройдите фото-пункты лайн-чека.", show_alert=True)
+        await callback.answer(
+            "Сначала пройдите фото-пункты лайн-чека.", show_alert=True
+        )
         return
     if not callback.data or not callback.message or not callback.from_user:
         await callback.answer()
@@ -33,7 +35,9 @@ async def on_line_rate(callback: CallbackQuery, session: dict[str, Any]) -> None
     session["line_rating"] = value
     from bot.content import RATING_LABELS
 
-    label = RATING_LABELS.get(value, str(value))
+    if value not in RATING_LABELS:
+        return await callback.answer("Выберите оценку от 1 до 5")
+    label = RATING_LABELS[value]
 
     lp = list(session.get("line_photos") or [])
     u = callback.from_user

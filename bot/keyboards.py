@@ -1,4 +1,9 @@
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
 from bot.content import (
     BTN_BACK,
@@ -29,7 +34,9 @@ def main_menu_reply() -> ReplyKeyboardMarkup:
                 KeyboardButton(text=BTN_MOVE),
                 KeyboardButton(text=BTN_WRITE_OFF),
             ],
-            [KeyboardButton(text=BTN_BACK)],
+            [KeyboardButton(text="🛒 Закупки"), KeyboardButton(text="🚚 Поставщики")],
+            [KeyboardButton(text="📅 График"), KeyboardButton(text="📌 Смена")],
+            [KeyboardButton(text="👤 Профиль"), KeyboardButton(text=BTN_BACK)],
         ],
         resize_keyboard=True,
         input_field_placeholder="Выберите действие",
@@ -53,7 +60,9 @@ def confirm_switch_inline(action: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Да, переключить", callback_data=f"switch_yes:{action}"),
+                InlineKeyboardButton(
+                    text="Да, переключить", callback_data=f"switch_yes:{action}"
+                ),
                 InlineKeyboardButton(text="Нет", callback_data="switch_no"),
             ]
         ]

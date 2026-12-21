@@ -64,14 +64,6 @@ def _thread_id(name: str, default: int | None = None) -> int | None:
     return value
 
 
-THREAD_OPENING = _thread_id("THREAD_OPENING")
-THREAD_CLOSING = _thread_id("THREAD_CLOSING")
-THREAD_LINE = _thread_id("THREAD_LINE")
-THREAD_INVOICES = _thread_id("THREAD_INVOICES")
-THREAD_MOVE = _thread_id("THREAD_MOVE")
-THREAD_WRITE_OFF = _thread_id("THREAD_WRITE_OFF")
-THREAD_GOLIST = _thread_id("THREAD_GOLIST", default=THREAD_LINE)
-
 # Сетевые настройки для Telegram API (чтобы переживать нестабильную сеть на хостинге).
 TELEGRAM_CONNECT_TIMEOUT_S = _parse_float("TELEGRAM_CONNECT_TIMEOUT_S", default=30.0)
 TELEGRAM_REQUEST_TIMEOUT_S = _parse_float("TELEGRAM_REQUEST_TIMEOUT_S", default=120.0)
@@ -83,7 +75,9 @@ TELEGRAM_PROXY = os.getenv("TELEGRAM_PROXY", "").strip() or None
 # Настройки FastAPI webhook.
 APP_HOST = os.getenv("APP_HOST", "0.0.0.0").strip() or "0.0.0.0"
 APP_PORT = _parse_int("PORT", default=8000)
-WEBHOOK_PATH = os.getenv("WEBHOOK_PATH", "/telegram/webhook").strip() or "/telegram/webhook"
+WEBHOOK_PATH = (
+    os.getenv("WEBHOOK_PATH", "/telegram/webhook").strip() or "/telegram/webhook"
+)
 if not WEBHOOK_PATH.startswith("/"):
     WEBHOOK_PATH = "/" + WEBHOOK_PATH
 
@@ -92,7 +86,9 @@ WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip()
 if not WEBHOOK_URL and WEBHOOK_BASE_URL:
     WEBHOOK_URL = f"{WEBHOOK_BASE_URL}{WEBHOOK_PATH}"
 WEBHOOK_SECRET_TOKEN = os.getenv("WEBHOOK_SECRET_TOKEN", "").strip() or None
-WEBHOOK_DROP_PENDING_UPDATES = _parse_bool("WEBHOOK_DROP_PENDING_UPDATES", default=False)
+WEBHOOK_DROP_PENDING_UPDATES = _parse_bool(
+    "WEBHOOK_DROP_PENDING_UPDATES", default=False
+)
 DELETE_WEBHOOK_ON_SHUTDOWN = _parse_bool("DELETE_WEBHOOK_ON_SHUTDOWN", default=False)
 WEBHOOK_MAX_CONNECTIONS = _parse_int("WEBHOOK_MAX_CONNECTIONS", default=40)
 WEBHOOK_WATCHDOG_INTERVAL_S = _parse_float("WEBHOOK_WATCHDOG_INTERVAL_S", default=120.0)
@@ -116,9 +112,6 @@ UPDATE_CONCURRENCY = _parse_int("UPDATE_CONCURRENCY", default=1)
 # Сколько ждать первый POST webhook в режиме auto перед переключением на polling.
 WEBHOOK_DELIVERY_CHECK_S = _parse_float("WEBHOOK_DELIVERY_CHECK_S", default=120.0)
 
-# Как часто сбрасывать sessions.json на диск (debounce).
-SESSIONS_FLUSH_DELAY_S = _parse_float("SESSIONS_FLUSH_DELAY_S", default=1.0)
-
 _data_dir = os.getenv("DATA_DIR", "").strip()
 if _data_dir:
     DATA_DIR = Path(_data_dir).resolve()
@@ -128,7 +121,6 @@ else:
 ALLOWED_USERS_PATH = DATA_DIR / "allowed_users.json"
 SESSIONS_PATH = DATA_DIR / "sessions.json"
 
-ALLOWED_USERS_EXAMPLE_SOURCE = (ROOT / "data" / "allowed_users.example.json").resolve()
 
 REMINDER_TIMEZONE = "Europe/Moscow"
 
@@ -136,7 +128,9 @@ REMINDER_TIMEZONE = "Europe/Moscow"
 _admin_ids_raw = os.getenv("ADMIN_USER_IDS", "").strip()
 ADMIN_USER_IDS = frozenset(int(p) for p in _admin_ids_raw.split(",") if p.strip())
 if not ADMIN_USER_IDS or min(ADMIN_USER_IDS) <= 0:
-    raise RuntimeError("Укажите положительные Telegram ID администраторов в ADMIN_USER_IDS")
+    raise RuntimeError(
+        "Укажите положительные Telegram ID администраторов в ADMIN_USER_IDS"
+    )
 
 # ТТК: JSON с техкартами.
 TTK_SEED_PATH = ROOT / "ttk_seed_data.json"
@@ -152,3 +146,60 @@ SHIFT_REMINDERS_PATH = DATA_DIR / "shift_reminders.json"
 
 # Интервал фонового цикла напоминаний, сек.
 REMINDER_LOOP_INTERVAL_S = _parse_float("REMINDER_LOOP_INTERVAL_S", default=55.0)
+
+DB_PATH = DATA_DIR / "zaseki.sqlite3"
+BACKUP_CHAT_ID = _parse_int("BACKUP_CHAT_ID", default=0)
+BACKUP_KEY = os.getenv("BACKUP_KEY", "").strip()
+BACKUP_INTERVAL = max(60, _parse_int("BACKUP_INTERVAL_S", default=300))
+SENIOR_USER_IDS = frozenset(
+    int(x) for x in os.getenv("SENIOR_USER_IDS", "").split(",") if x.strip()
+)
+BARTENDER_USER_IDS = frozenset(
+    int(x) for x in os.getenv("BARTENDER_USER_IDS", "").split(",") if x.strip()
+)
+
+ROUTES = {
+    "OPENING": "Открытие",
+    "CLOSING": "Закрытие",
+    "LINE": "Лайн-чек",
+    "INVOICES": "Накладные",
+    "MOVE": "Перемещения",
+    "WRITE_OFF": "Списания",
+    "GOLIST": "Гоу-лист",
+    "STOP": "Стоп-лист",
+    "PURCHASES": "Закупки",
+    "ORDERS": "Заказы",
+    "RECEIPTS": "Приёмка",
+    "SUPPLIERS": "Поставщики",
+    "SCHEDULE": "График",
+    "TASKS": "Задачи",
+    "ISSUES": "Поломки",
+    "HANDOVER": "Передача смены",
+    "PREP": "Заготовки",
+    "SUMMARY": "Сводка",
+}
+CHAT_IDS = {k: _parse_int(k + "_CHAT_ID", default=ADMIN_GROUP_CHAT_ID) for k in ROUTES}
+THREADS = {k: _thread_id("THREAD_" + k) for k in ROUTES}
+if CHAT_IDS["GOLIST"] == CHAT_IDS["LINE"] and not THREADS["GOLIST"]:
+    THREADS["GOLIST"] = THREADS["LINE"]
+if any(x >= 0 for x in CHAT_IDS.values()):
+    raise RuntimeError("Укажите отрицательные ID групп для отчётов")
+if BACKUP_CHAT_ID and (
+    BACKUP_CHAT_ID >= 0 or BACKUP_CHAT_ID in {*CHAT_IDS.values(), ADMIN_GROUP_CHAT_ID}
+):
+    raise RuntimeError("BACKUP_CHAT_ID должен быть ID отдельной закрытой группы")
+if (BACKUP_CHAT_ID or BACKUP_KEY) and (
+    not BACKUP_CHAT_ID or len(BACKUP_KEY) != 64 or len(bytes.fromhex(BACKUP_KEY)) != 32
+):
+    raise RuntimeError("Задайте BACKUP_CHAT_ID и BACKUP_KEY из 64 hex-символов")
+GROUP_SUMMARY = bool(os.getenv("SUMMARY_CHAT_ID", "").strip())
+
+
+if (
+    SENIOR_USER_IDS & BARTENDER_USER_IDS
+    or ADMIN_USER_IDS & (SENIOR_USER_IDS | BARTENDER_USER_IDS)
+    or any(
+        not 0 < x < 2**53 for x in ADMIN_USER_IDS | SENIOR_USER_IDS | BARTENDER_USER_IDS
+    )
+):
+    raise RuntimeError("Укажите для каждого личного Telegram ID ровно одну роль")

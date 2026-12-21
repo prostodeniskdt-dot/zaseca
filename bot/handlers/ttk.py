@@ -12,7 +12,7 @@ from bot.content import BTN_TTK
 from bot.keyboards import main_menu_reply
 from bot.renderers.common import split_message
 from bot.renderers.ttk_renderer import render_ttk_card
-from bot.ttk_data import TTK_HOME_TEXT, SEARCH_EMPTY_TEXT, load_ttk_store
+from bot.ttk_data import SEARCH_EMPTY_TEXT, TTK_HOME_TEXT, load_ttk_store
 from bot.ttk_keyboards import (
     ttk_card_keyboard,
     ttk_home_keyboard,
@@ -81,6 +81,7 @@ async def _send_card(
 
 @router.message(F.text == BTN_TTK)
 async def on_ttk_button(message: Message, session: dict[str, Any]) -> None:
+    session.pop("form", None)
     session.pop("ttk_back", None)
     session.pop("ttk_search_results", None)
     if session.get("flow") == "ttk_search":
@@ -90,6 +91,7 @@ async def on_ttk_button(message: Message, session: dict[str, Any]) -> None:
 
 @router.callback_query(F.data == "tk:h")
 async def on_ttk_home(callback: CallbackQuery, session: dict[str, Any]) -> None:
+    session.pop("form", None)
     session.pop("ttk_back", None)
     session.pop("ttk_search_results", None)
     if session.get("flow") == "ttk_search":
@@ -101,6 +103,7 @@ async def on_ttk_home(callback: CallbackQuery, session: dict[str, Any]) -> None:
 
 @router.callback_query(F.data == "tk:menu")
 async def on_ttk_main_menu(callback: CallbackQuery, session: dict[str, Any]) -> None:
+    session.pop("form", None)
     session.pop("ttk_back", None)
     session.pop("ttk_search_results", None)
     session["flow"] = "idle"
@@ -112,6 +115,7 @@ async def on_ttk_main_menu(callback: CallbackQuery, session: dict[str, Any]) -> 
 @router.callback_query(F.data == "tk:q")
 async def on_ttk_search_start(callback: CallbackQuery, session: dict[str, Any]) -> None:
     session["flow"] = "ttk_search"
+    session.pop("form", None)
     session.pop("ttk_back", None)
     if callback.message:
         await callback.message.answer(
@@ -161,7 +165,9 @@ async def on_ttk_category(callback: CallbackQuery, session: dict[str, Any]) -> N
 
 
 @router.callback_query(F.data.startswith("tk:cp:"))
-async def on_ttk_category_page(callback: CallbackQuery, session: dict[str, Any]) -> None:
+async def on_ttk_category_page(
+    callback: CallbackQuery, session: dict[str, Any]
+) -> None:
     if not callback.data or not callback.message:
         await callback.answer()
         return
@@ -242,12 +248,16 @@ async def on_ttk_search_page(callback: CallbackQuery, session: dict[str, Any]) -
     _set_search_back(session, page)
     await callback.message.edit_text(
         f"Нашёл {len(results)} позиций — выберите:",
-        reply_markup=ttk_search_results_keyboard(store, results, page, page_size=TTK_PAGE_SIZE),
+        reply_markup=ttk_search_results_keyboard(
+            store, results, page, page_size=TTK_PAGE_SIZE
+        ),
     )
     await callback.answer(f"Результаты, стр. {page + 1}")
 
 
-async def handle_ttk_search(message: Message, session: dict[str, Any], query: str) -> bool:
+async def handle_ttk_search(
+    message: Message, session: dict[str, Any], query: str
+) -> bool:
     if session.get("flow") != "ttk_search":
         return False
     store = await load_ttk_store()
@@ -265,7 +275,9 @@ async def handle_ttk_search(message: Message, session: dict[str, Any], query: st
         return True
     await message.answer(
         f"Нашёл {len(results)} позиций — выберите:",
-        reply_markup=ttk_search_results_keyboard(store, results, 0, page_size=TTK_PAGE_SIZE),
+        reply_markup=ttk_search_results_keyboard(
+            store, results, 0, page_size=TTK_PAGE_SIZE
+        ),
     )
     session["flow"] = "idle"
     return True

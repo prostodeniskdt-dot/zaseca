@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,7 +9,7 @@ from typing import Any
 
 import aiofiles
 
-from bot.config import DATA_DIR, TTK_PATH, TTK_SEED_PATH
+from bot import db
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +74,7 @@ class TtkStore:
         return idx if idx is not None else None
 
 
-_store_cache: tuple[float | None, TtkStore | None] = (None, None)
+_store_cache: tuple[tuple[str, int] | None, TtkStore | None] = (None, None)
 
 
 def _is_active(item: dict[str, Any]) -> bool:
@@ -91,9 +90,7 @@ def _category_is_visible(cat: dict[str, Any]) -> bool:
     count = cat.get("items_count")
     if count is None:
         count = cat.get("item_count")
-    if count is not None and int(count) <= 0:
-        return False
-    return True
+    return not (count is not None and int(count) <= 0)
 
 
 def normalize_ttk_categories(categories: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -150,7 +147,10 @@ def _build_store(data: dict[str, Any]) -> TtkStore:
     }
     ordered_items = sorted(
         store.active_items,
-        key=lambda x: (str(x.get("category_id") or ""), str(x.get("title") or "").lower()),
+        key=lambda x: (
+            str(x.get("category_id") or ""),
+            str(x.get("title") or "").lower(),
+        ),
     )
     store.items_by_index = {}
     store.item_index_by_id = {}
@@ -162,21 +162,7 @@ def _build_store(data: dict[str, Any]) -> TtkStore:
 
 
 def ensure_ttk_file() -> None:
-    TTK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if TTK_PATH.exists():
-        return
-    if TTK_SEED_PATH.is_file():
-        shutil.copy(TTK_SEED_PATH, TTK_PATH)
-        logger.info("ttk_seed_copied path=%s", TTK_PATH)
-        return
-    TTK_PATH.write_text('{"categories": [], "items": []}\n', encoding="utf-8")
-
-
-def _backup_path() -> Path:
-    backups = DATA_DIR / "backups"
-    backups.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-    return backups / f"ttk_{stamp}.json"
+    db.open_db()
 
 
 async def _read_json(path: Path) -> dict[str, Any]:
@@ -185,20 +171,15 @@ async def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(raw)
 
 
-async def _write_json(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    async with aiofiles.open(tmp, "w", encoding="utf-8") as f:
-        await f.write(json.dumps(data, ensure_ascii=False, indent=2))
-    tmp.replace(path)
-
-
 def _validate_item(item: dict[str, Any]) -> None:
     for key in ("id", "category_id", "category", "title", "ingredients"):
         if key not in item:
             raise ValueError(f"У позиции {item.get('id')!r} нет поля {key}")
 
 
-def merge_ttk_data(existing: dict[str, Any] | None, seed: dict[str, Any]) -> tuple[dict[str, Any], ImportStats]:
+def merge_ttk_data(
+    existing: dict[str, Any] | None, seed: dict[str, Any]
+) -> tuple[dict[str, Any], ImportStats]:
     stats = ImportStats()
     existing = existing or {}
     seed = normalize_ttk_seed(seed)
@@ -234,7 +215,9 @@ def merge_ttk_data(existing: dict[str, Any] | None, seed: dict[str, Any]) -> tup
         merged_items[item_id] = archived
 
     existing_categories = {
-        str(cat.get("id")): dict(cat) for cat in (existing.get("categories") or []) if cat.get("id")
+        str(cat.get("id")): dict(cat)
+        for cat in (existing.get("categories") or [])
+        if cat.get("id")
     }
     merged_categories: list[dict[str, Any]] = []
     for cat in seed.get("categories") or []:
@@ -248,7 +231,9 @@ def merge_ttk_data(existing: dict[str, Any] | None, seed: dict[str, Any]) -> tup
         merged_categories.append(dict(cat))
 
     payload = {
-        "schema_version": seed.get("schema_version") or existing.get("schema_version") or "1.0",
+        "schema_version": seed.get("schema_version")
+        or existing.get("schema_version")
+        or "1.0",
         "source": seed.get("source") or existing.get("source") or {},
         "statistics": seed.get("statistics") or existing.get("statistics") or {},
         "meta": {
@@ -276,32 +261,11 @@ def merge_ttk_data(existing: dict[str, Any] | None, seed: dict[str, Any]) -> tup
 async def load_ttk_store(*, force: bool = False) -> TtkStore:
     global _store_cache
 
-    ensure_ttk_file()
-    if not TTK_PATH.exists():
-        store = TtkStore()
-        _store_cache = (None, store)
-        return store
-
-    mtime = TTK_PATH.stat().st_mtime
-    if not force and _store_cache[1] is not None and _store_cache[0] == mtime:
+    revision = db.version()
+    if not force and _store_cache[0] == revision:
         return _store_cache[1]
-
-    try:
-        data = await _read_json(TTK_PATH)
-    except json.JSONDecodeError:
-        logger.exception("ttk.json повреждён")
-        store = TtkStore()
-        _store_cache = (mtime, store)
-        return store
-
-    store = _build_store(data)
-    _store_cache = (mtime, store)
-    logger.info(
-        "ttk_loaded categories=%s active_items=%s archived=%s",
-        len(store.categories),
-        len(store.active_items),
-        store.archived_count,
-    )
+    store = _build_store(db.get("settings", "ttk"))
+    _store_cache = (revision, store)
     return store
 
 
@@ -310,31 +274,21 @@ def invalidate_ttk_cache() -> None:
     _store_cache = (None, None)
 
 
-async def import_ttk_from_path(source: Path, *, backup: bool = True) -> tuple[ImportStats, str]:
+async def import_ttk_from_path(
+    source: Path, *, backup: bool = True
+) -> tuple[ImportStats, str]:
     seed = await _read_json(source)
-    if not all(isinstance(seed.get(key), list) and seed[key] for key in ("categories", "items")):
+    if not all(
+        isinstance(seed.get(key), list) and seed[key] for key in ("categories", "items")
+    ):
         raise ValueError("Нужны непустые массивы categories и items")
 
-    ensure_ttk_file()
-    existing: dict[str, Any] | None = None
-    if TTK_PATH.exists():
-        existing = await _read_json(TTK_PATH)
-        if backup:
-            backup_file = _backup_path()
-            await _write_json(backup_file, existing)
-            logger.info("ttk_backup_saved path=%s", backup_file)
-
+    existing = db.get("settings", "ttk")
     payload, stats = merge_ttk_data(existing, seed)
-    _build_store(payload)  # Проверяем, что новые данные читаются до замены файла.
-    await _write_json(TTK_PATH, payload)
+    _build_store(payload)
+    with db.atomic():
+        if backup:
+            db.put("settings", "previous_ttk", existing)
+        db.put("settings", "ttk", payload)
     invalidate_ttk_cache()
-    await load_ttk_store(force=True)
-
-    logger.info(
-        "ttk_import_done created=%s updated=%s archived=%s empty_ingredients=%s",
-        stats.items_created,
-        stats.items_updated,
-        stats.items_archived,
-        len(stats.empty_ingredients),
-    )
-    return stats, TTK_PATH.name
+    return stats, source.name

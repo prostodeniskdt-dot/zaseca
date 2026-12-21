@@ -14,7 +14,6 @@ from bot.handlers.helpers import (
     requested_flow_from_menu,
     reset_session,
 )
-from bot.handlers.ttk import send_ttk_home
 from bot.handlers.prompts import (
     send_closing_photo_prompt,
     send_closing_text_prompt,
@@ -26,12 +25,15 @@ from bot.handlers.prompts import (
     send_resume_notice,
     send_write_off_prompt,
 )
+from bot.handlers.ttk import send_ttk_home
 from bot.keyboards import confirm_switch_inline, main_menu_reply
+
 router = Router()
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, session: dict[str, Any]) -> None:
+    session.pop("form", None)
     await message.answer(
         f"Привет! Это бот бара «Засеки». {MSG_MAIN_MENU_HINT}",
         reply_markup=main_menu_reply(),
@@ -41,6 +43,7 @@ async def cmd_start(message: Message, session: dict[str, Any]) -> None:
 
 @router.message(Command("menu"))
 async def cmd_menu(message: Message, session: dict[str, Any]) -> None:
+    session.pop("form", None)
     await message.answer(MSG_MAIN_MENU_HINT, reply_markup=main_menu_reply())
     await send_resume_notice(message, session)
 
@@ -94,6 +97,22 @@ async def begin_ttk(message: Message, session: dict[str, Any]) -> None:
 
 
 async def begin_invoices(message: Message, session: dict[str, Any]) -> None:
+    from bot import db
+    from bot.work.ui import buttons
+
+    if db.rows("vendors"):
+        session["flow"] = "idle"
+        await message.answer(
+            "🧾 Накладные",
+            reply_markup=buttons(
+                [
+                    ("Выбрать поставщика", "invoicelist"),
+                    ("Из заказа", "receive"),
+                    ("Другой поставщик", "manualinvoice"),
+                ]
+            ),
+        )
+        return
     session["flow"] = "invoices_product"
     session["step"] = 0
     session["invoices"] = {}
@@ -119,7 +138,10 @@ async def begin_write_off(message: Message, session: dict[str, Any]) -> None:
     await send_write_off_prompt(message, session)
 
 
-async def handle_menu_press(message: Message, session: dict[str, Any], text: str) -> bool:
+async def handle_menu_press(
+    message: Message, session: dict[str, Any], text: str
+) -> bool:
+    session.pop("form", None)
     req = requested_flow_from_menu(text)
     if not req:
         return False
@@ -179,6 +201,8 @@ async def on_switch_yes(callback: CallbackQuery, session: dict[str, Any]) -> Non
         await callback.answer()
         return
     action = callback.data.split(":", 1)[1]
+    if session.get("pending_switch") != action:
+        return await callback.answer("Подтверждение устарело")
     session["pending_switch"] = None
     reset_session(session)
     if action == "opening":

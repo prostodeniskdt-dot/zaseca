@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Засеки · Настройка бота</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6ef;color:#143a33;font:16px/1.48 system-ui,sans-serif}
+main{max-width:860px;margin:32px auto;padding:0 18px 48px}h1{font-size:clamp(30px,5vw,46px);line-height:1.04;letter-spacing:-.04em;margin:.4em 0}
+h2{font-size:21px;margin:0 0 12px}section{border:1px solid #d5dfd9;padding:clamp(15px,4vw,27px);background:#fff;margin-top:22px;border-radius:16px}
+small,.meta{font:600 12px/1.5 monospace;color:#526e66}.meta{letter-spacing:.13em}
+label{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #ecf0ea}
+input,textarea{padding:10px 12px;color:#143a33;background:#f8faf8;border:1px solid #c5d2cd;font:15px/1.45 monospace;border-radius:8px;max-width:100%;width:48%}
+button{color:white;background:#115f50;border:0;border-radius:9px;padding:12px 16px;font:bold 15px system-ui;cursor:pointer;margin:8px 8px 8px 0}
+button:disabled{background:#617770}textarea,#key{display:block;width:100%;margin:12px 0}#note{color:#8f3614;font-weight:600}
+@media(max-width:540px){label{align-items:flex-start;flex-direction:column;gap:4px}input{width:100%}}
+</style></head>
+<body><main>
+<div class="meta">ЗАСЕКИ &nbsp; / &nbsp; TELEGRAM &nbsp; / &nbsp; TIMEWEB</div>
+<h1>Настройка бота</h1>
+<p>Работает локально, без отправки данных в сеть. Введите ID и скопируйте переменные в Timeweb. Токен бота укажите только в Timeweb. При закрытии страницы поля очистятся.</p>
+<section><h2>1. Команда и основная группа</h2>
+<p>Личные ID вводите через запятую. Участников также можно назначать через команду /role. В закрытую основную группу придут отчёты без отдельного адреса.</p><div id="team"></div></section>
+<section><h2>2. Группы для отчётов</h2>
+<p>В каждой группе отправьте /id@zasecabot после запуска новой версии. Вставляйте числа целиком, вместе с минусом. Если не задать группу сводки, её получат только менеджеры в личку.</p><div id="chats"></div></section>
+<section><h2>3. Резервные копии</h2>
+<p>Выделите отдельную закрытую группу. Первым закрепом должно быть сообщение «ЗАСЕКИ СТАРТ» без кавычек. Бот должен уметь закреплять сообщения.</p><div id="copies"></div>
+<p><strong>Только для самой первой установки.</strong> Сохраните ключ в менеджере паролей и отдельно внесите его в BACKUP_KEY на Timeweb. Для существующей копии оставьте прежний ключ в Timeweb.</p>
+<button id="generate">Создать ключ на этом устройстве</button><input id="key" readonly placeholder="Ключ не входит в общий список" aria-label="Секретный ключ">
+</section>
+<section><h2>4. Переменные для Timeweb</h2>
+<p>Перенесите заполненные строки. Сохраните текущие BOT_TOKEN и DATA_DIR. Для новой установки можно задать DATA_DIR=/data. Проверьте BACKUP_KEY отдельно.</p>
+<button id="build">Подготовить настройки</button><div id="note" role="status"></div>
+<textarea id="output" readonly rows="10" aria-label="Готовые переменные" placeholder="Здесь появятся настройки"></textarea>
+<button id="select">Выделить текст для копирования</button>
+</section>
+</main><script>
+const el=id=>document.getElementById(id);
+const labels={ADMIN_USER_IDS:"Бар-менеджеры",SENIOR_USER_IDS:"Старшие бармены",BARTENDER_USER_IDS:"Бармены",ADMIN_GROUP_CHAT_ID:"Основная закрытая группа",...Object.fromEntries(Object.entries({"OPENING": "Открытие", "CLOSING": "Закрытие", "LINE": "Лайн-чек", "INVOICES": "Накладные", "MOVE": "Перемещения", "WRITE_OFF": "Списания", "GOLIST": "Гоу-лист", "STOP": "Стоп-лист", "PURCHASES": "Закупки", "ORDERS": "Заказы", "RECEIPTS": "Приёмка", "SUPPLIERS": "Поставщики", "SCHEDULE": "График", "TASKS": "Задачи", "ISSUES": "Поломки", "HANDOVER": "Передача смены", "PREP": "Заготовки", "SUMMARY": "Сводка"}).map(([k,v])=>[k+"_CHAT_ID",v])),BACKUP_CHAT_ID:"Копии"};
+Object.entries(labels).forEach(([k,v],i)=>{
+ const l=document.createElement("label");
+ l.innerHTML='<span>'+v+'<br><small>'+k+'</small></span><input autocomplete="off" id="'+k+'" placeholder="'+(i<3?"ID, ID":"−100…")+'">';
+ el(i<4?"team":k==="BACKUP_CHAT_ID"?"copies":"chats").append(l);
+});
+el("generate").onclick=()=>{
+ el("key").value=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,"0")).join("");
+ el("generate").disabled=true;el("key").select();
+};
+el("build").onclick=()=>{
+ const err=t=>{el("note").textContent=t};
+ el("output").value="";
+ const rows=["BOT_UPDATE_MODE=polling","UPDATE_CONCURRENCY=1","PORT=8000"],users=new Set(),groups=new Set();
+ for(const k of Object.keys(labels)){
+  const s=el(k).value.trim().replaceAll("−","-").replace(/\s*,\s*/g,",");
+  if(!s){if(k.startsWith("ADMIN_"))return err("Заполните "+k);continue}
+  if(k.endsWith("USER_IDS")){
+   for(const id of s.split(",")){
+    if(!/^[1-9]\d*$/.test(id)||!Number.isSafeInteger(Number(id))||users.has(id))return err("Проверьте личные ID и повторы в "+k);
+    users.add(id);
+   }
+  }else{
+   if(!/^-[1-9]\d*$/.test(s)||!Number.isSafeInteger(Number(s)))return err("Проверьте ID группы в "+k);
+   if(k==="BACKUP_CHAT_ID"&&groups.has(s))return err("Для резервных копий нужна отдельная группа");
+   groups.add(s)
+  }
+  rows.push(k+"="+s);
+ }
+ el("output").value=rows.join("\n");
+ err(el("BACKUP_CHAT_ID").value?"Внесите BACKUP_KEY отдельно. Не меняйте прежний ключ.":"Копии отключены. Не вносите рабочие данные без сохранения.");
+};
+el("select").onclick=()=>el("output").select();
+document.addEventListener("input",()=>{el("output").value="";el("note").textContent=""});
+</script></body></html>

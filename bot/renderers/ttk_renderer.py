@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from bot.renderers.common import (
-    CARD_DIVIDER,
     LONG_CARD_THRESHOLD,
     escape_html,
     join_blocks,
@@ -134,7 +133,7 @@ def render_ttk_card(item: dict[str, Any], view: str = "d") -> str:
 
     short = join_blocks([header, ingredients, service])
     if preparation:
-        short += f"\n\n<i>Есть технология приготовления — откройте «⚙️ Приготовление» или «📄 Все данные».</i>"
+        short += "\n\n<i>Есть технология приготовления — откройте «⚙️ Приготовление» или «📄 Все данные».</i>"
     return short
 
 

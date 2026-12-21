@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -11,15 +12,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter
 from aiogram.types import User
 
-from bot.config import (
-    ADMIN_GROUP_CHAT_ID,
-    THREAD_CLOSING,
-    THREAD_INVOICES,
-    THREAD_LINE,
-    THREAD_MOVE,
-    THREAD_OPENING,
-    THREAD_WRITE_OFF,
-)
+from bot import config
 
 MSK = ZoneInfo("Europe/Moscow")
 logger = logging.getLogger(__name__)
@@ -37,7 +30,9 @@ async def _telegram_call(action: str, call: Callable[[], Awaitable[object]]) -> 
         except TelegramNetworkError:
             if attempt == 3:
                 raise
-            logger.warning("%s network error, retry %s/3 in %.1fs", action, attempt, delay)
+            logger.warning(
+                "%s network error, retry %s/3 in %.1fs", action, attempt, delay
+            )
             await asyncio.sleep(delay)
             delay *= 2
     raise RuntimeError(f"{action} failed after retries")
@@ -51,26 +46,26 @@ def _user_line(user: User) -> str:
     return " ".join(parts)
 
 
-async def _send_admin_message(bot: Bot, text: str, thread_id: int | None) -> None:
+async def _send_admin_message(bot: Bot, text: str, route: str) -> None:
     await _telegram_call(
         "send_admin_message",
         lambda: bot.send_message(
-            ADMIN_GROUP_CHAT_ID,
+            config.CHAT_IDS[route],
             text,
             parse_mode="HTML",
-            message_thread_id=thread_id,
+            message_thread_id=config.THREADS[route],
         ),
     )
 
 
-async def _send_admin_photo(bot: Bot, file_id: str, caption: str, thread_id: int | None) -> None:
+async def _send_admin_photo(bot: Bot, file_id: str, caption: str, route: str) -> None:
     await _telegram_call(
         "send_admin_photo",
         lambda: bot.send_photo(
-            ADMIN_GROUP_CHAT_ID,
+            config.CHAT_IDS[route],
             file_id,
             caption=caption[:1024],
-            message_thread_id=thread_id,
+            message_thread_id=config.THREADS[route],
         ),
     )
 
@@ -82,12 +77,8 @@ async def send_opening_report(
     photos: list[dict],
 ) -> None:
     now = datetime.now(MSK).strftime("%Y-%m-%d %H:%M %Z")
-    header = (
-        "📋 <b>Чек-лист ОТКРЫТИЯ</b>\n"
-        f"👤 {_user_line(user)}\n"
-        f"🕐 {now}\n"
-    )
-    await _send_admin_message(bot, header, THREAD_OPENING)
+    header = f"📋 <b>Чек-лист ОТКРЫТИЯ</b>\n👤 {_user_line(user)}\n🕐 {now}\n"
+    await _send_admin_message(bot, header, "OPENING")
 
     for i, (title, ph) in enumerate(zip(items, photos), start=1):
         batch = ph.get("photos") or [ph]
@@ -98,7 +89,7 @@ async def send_opening_report(
             fid = one.get("file_id")
             if not fid:
                 continue
-            await _send_admin_photo(bot, fid, caption, THREAD_OPENING)
+            await _send_admin_photo(bot, fid, caption, "OPENING")
 
 
 async def send_closing_report(
@@ -110,23 +101,19 @@ async def send_closing_report(
     texts: list[str],
 ) -> None:
     now = datetime.now(MSK).strftime("%Y-%m-%d %H:%M %Z")
-    header = (
-        "📋 <b>Чек-лист ЗАКРЫТИЯ</b>\n"
-        f"👤 {_user_line(user)}\n"
-        f"🕐 {now}\n"
-    )
-    await _send_admin_message(bot, header, THREAD_CLOSING)
+    header = f"📋 <b>Чек-лист ЗАКРЫТИЯ</b>\n👤 {_user_line(user)}\n🕐 {now}\n"
+    await _send_admin_message(bot, header, "CLOSING")
 
     for i, (title, ph) in enumerate(zip(photo_items, photos), start=1):
         caption = f"{i}. {title}"
         fid = ph.get("file_id")
         if fid:
-            await _send_admin_photo(bot, fid, caption, THREAD_CLOSING)
+            await _send_admin_photo(bot, fid, caption, "CLOSING")
 
-    await _send_admin_message(bot, "📝 <b>Кратко о дне</b>", THREAD_CLOSING)
+    await _send_admin_message(bot, "📝 <b>Кратко о дне</b>", "CLOSING")
     for prompt, text in zip(text_prompts, texts):
         body = f"<b>{html.escape(prompt)}</b>\n{html.escape(text)}"
-        await _send_admin_message(bot, body, THREAD_CLOSING)
+        await _send_admin_message(bot, body, "CLOSING")
 
 
 async def send_line_report(
@@ -139,23 +126,19 @@ async def send_line_report(
     rating_label: str,
 ) -> None:
     now = datetime.now(MSK).strftime("%Y-%m-%d %H:%M %Z")
-    header = (
-        "📋 <b>Лайн-чек</b>\n"
-        f"👤 {_user_line(user)}\n"
-        f"🕐 {now}\n"
-    )
-    await _send_admin_message(bot, header, THREAD_LINE)
+    header = f"📋 <b>Лайн-чек</b>\n👤 {_user_line(user)}\n🕐 {now}\n"
+    await _send_admin_message(bot, header, "LINE")
 
     for i, (title, ph) in enumerate(zip(questions, photos), start=1):
         caption = f"{i}. {title}"
         fid = ph.get("file_id")
         if fid:
-            await _send_admin_photo(bot, fid, caption, THREAD_LINE)
+            await _send_admin_photo(bot, fid, caption, "LINE")
 
     await _send_admin_message(
         bot,
         f"⭐ <b>{rating_question}</b>\nОценка: {rating_value} ({rating_label})",
-        THREAD_LINE,
+        "LINE",
     )
 
 
@@ -166,6 +149,7 @@ async def send_invoices_report(
     supplier: str,
     date_text: str,
     photo_file_ids: list[str],
+    details: str = "",
 ) -> None:
     now = datetime.now(MSK).strftime("%Y-%m-%d %H:%M %Z")
     header = (
@@ -176,10 +160,12 @@ async def send_invoices_report(
         f"<b>Поставщик:</b> {html.escape(supplier)}\n"
         f"<b>Дата:</b> {html.escape(date_text)}\n"
     )
-    await _send_admin_message(bot, header, THREAD_INVOICES)
+    tag = re.sub(r"[^\w]", "", supplier.casefold())[:48] or "прочее"
+    header += html.escape(details) + f"\n#накладная #{tag}"
+    await _send_admin_message(bot, header, "INVOICES")
     captions = ["1) Наименование", "2) Печать/подпись"]
     for fid, cap in zip(photo_file_ids, captions):
-        await _send_admin_photo(bot, fid, cap, THREAD_INVOICES)
+        await _send_admin_photo(bot, fid, cap, "INVOICES")
 
 
 async def send_move_report(
@@ -200,7 +186,7 @@ async def send_move_report(
         f"<b>Дата:</b> {html.escape(date_text)}\n"
         f"<b>Откуда / Куда:</b> {html.escape(from_to)}\n"
     )
-    await _send_admin_message(bot, body, THREAD_MOVE)
+    await _send_admin_message(bot, body, "MOVE")
 
 
 async def send_write_off_report(
@@ -220,5 +206,5 @@ async def send_write_off_report(
         f"<b>Зачем:</b> {html.escape(why)}\n"
         f"<b>Дата:</b> {html.escape(date_text)}\n"
     )
-    await _send_admin_message(bot, body, THREAD_WRITE_OFF)
-    await _send_admin_photo(bot, receipt_photo_file_id, "Чек списания", THREAD_WRITE_OFF)
+    await _send_admin_message(bot, body, "WRITE_OFF")
+    await _send_admin_photo(bot, receipt_photo_file_id, "Чек списания", "WRITE_OFF")

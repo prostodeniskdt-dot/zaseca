@@ -7,14 +7,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-import aiofiles
 from aiogram import Router
 from aiogram.filters import BaseFilter, Command
 from aiogram.types import Message
 
-from bot.config import ALLOWED_USERS_PATH, DATA_DIR, TTK_SEED_PATH
+from bot import config, db
+from bot.config import DATA_DIR, TTK_SEED_PATH
+from bot.storage import ensure_data_dir
 from bot.ttk_data import import_ttk_from_path, load_ttk_store
-from bot.storage import ensure_data_dir, invalidate_allowed_users_cache
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -29,23 +29,11 @@ class IsBotAdmin(BaseFilter):
 
 
 async def _load_users_raw() -> dict[str, Any]:
-    ensure_data_dir()
-    if not ALLOWED_USERS_PATH.exists():
-        return {"users": []}
-    async with aiofiles.open(ALLOWED_USERS_PATH, encoding="utf-8") as f:
-        raw = await f.read()
-    return json.loads(raw)
+    return {"users": db.staff()}
 
 
-async def save_allowed_users(users: list[dict[str, Any]]) -> None:
-    path = ALLOWED_USERS_PATH
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    payload = json.dumps({"users": users}, ensure_ascii=False, indent=2)
-    async with aiofiles.open(tmp, "w", encoding="utf-8") as f:
-        await f.write(payload)
-    tmp.replace(path)
-    invalidate_allowed_users_cache()
-    logger.info("allowed_users_saved count=%s", len(users))
+async def save_allowed_users(users):
+    db.put("settings", "staff", users)
 
 
 def _uname_key(s: str) -> str:
@@ -58,7 +46,7 @@ async def staff_list(message: Message) -> None:
         data = await _load_users_raw()
     except Exception:
         logger.exception("staff_list read failed")
-        await message.answer("Не удалось прочитать allowed_users.json 😕")
+        await message.answer("Не удалось прочитать список 😕")
         return
     users = data.get("users") or []
     if not users:
@@ -69,14 +57,18 @@ async def staff_list(message: Message) -> None:
         uid = e.get("user_id")
         un = e.get("username")
         nm = e.get("name") or ""
-        parts = []
+        parts = ["старший" if e.get("role") == "senior" else "бармен"]
         if uid is not None:
             parts.append(f"id:<code>{uid}</code>")
         if un:
             parts.append(f"@{html.escape(str(un).lstrip('@'))}")
         if nm:
             parts.append(html.escape(str(nm)))
-        lines.append(" — ".join(parts) if parts else html.escape(json.dumps(e, ensure_ascii=False)))
+        lines.append(
+            " — ".join(parts)
+            if parts
+            else html.escape(json.dumps(e, ensure_ascii=False))
+        )
     await message.answer("👥 <b>Whitelist</b>\n" + "\n".join(lines), parse_mode="HTML")
 
 
@@ -102,6 +94,8 @@ async def staff_add(message: Message) -> None:
             new_uid = int(tn)
         elif not tn.lstrip("-").isdigit():
             new_username = tn
+    if new_uid is not None and not 0 < new_uid < 2**53:
+        return await message.answer("Укажите положительный Telegram ID сотрудника.")
     if new_uid is None and not new_username:
         await message.answer("Укажите числовой user_id или @username ⚠️")
         return
@@ -137,7 +131,10 @@ async def staff_add(message: Message) -> None:
         logger.exception("staff_add save failed")
         await message.answer("Не удалось записать файл 😕")
         return
-    await message.answer(f"Добавлено: <code>{html.escape(json.dumps(entry, ensure_ascii=False))}</code>", parse_mode="HTML")
+    await message.answer(
+        f"Добавлено: <code>{html.escape(json.dumps(entry, ensure_ascii=False))}</code>",
+        parse_mode="HTML",
+    )
 
 
 @router.message(Command("staff_remove"), IsBotAdmin())
@@ -145,7 +142,10 @@ async def staff_remove(message: Message) -> None:
     parts = (message.text or "").split(maxsplit=1)
     arg = parts[1].strip() if len(parts) > 1 else ""
     if not arg:
-        await message.answer("Использование: <code>/staff_remove 123456789</code> или <code>/staff_remove @nick</code> 🗑️", parse_mode="HTML")
+        await message.answer(
+            "Использование: <code>/staff_remove 123456789</code> или <code>/staff_remove @nick</code> 🗑️",
+            parse_mode="HTML",
+        )
         return
     targ = arg.split()[0]
     try:
@@ -160,13 +160,24 @@ async def staff_remove(message: Message) -> None:
         users_new = [
             x
             for x in users
-            if not (
-                x.get("username") and _uname_key(str(x.get("username"))) == key
-            )
+            if not (x.get("username") and _uname_key(str(x.get("username"))) == key)
         ]
     elif targ.removeprefix("-").isdigit():
         rid = int(targ)
-        users_new = [x for x in users if not (x.get("user_id") is not None and int(x["user_id"]) == rid)]
+        if (
+            rid
+            in config.ADMIN_USER_IDS
+            | config.SENIOR_USER_IDS
+            | config.BARTENDER_USER_IDS
+        ):
+            return await message.answer(
+                "Доступ этого сотрудника задан в переменных Timeweb. Уберите его ID там."
+            )
+        users_new = [
+            x
+            for x in users
+            if not (x.get("user_id") is not None and int(x["user_id"]) == rid)
+        ]
     else:
         await message.answer("Нужен @username или числовой id ⚠️")
         return
@@ -236,7 +247,11 @@ async def ttk_check(message: Message) -> None:
     store = await load_ttk_store()
     source_meta = store.meta.get("source")
     if isinstance(source_meta, dict):
-        source = source_meta.get("file") or source_meta.get("file_name") or source_meta.get("role")
+        source = (
+            source_meta.get("file")
+            or source_meta.get("file_name")
+            or source_meta.get("role")
+        )
     else:
         source = store.meta.get("import_source") or source_meta
     all_categories = store.meta.get("all_categories") or store.categories
@@ -256,7 +271,9 @@ async def ttk_check(message: Message) -> None:
         count = len(store.items_in_category(cat_id))
         expected = int(cat.get("items_count") or cat.get("item_count") or 0)
         title = html.escape(str(cat.get("title") or cat_id))
-        lines.append(f"{title} — {count}" + (f" (ожид. {expected})" if expected else ""))
+        lines.append(
+            f"{title} — {count}" + (f" (ожид. {expected})" if expected else "")
+        )
         if expected and count != expected:
             errors += 1
         if count == 0:
@@ -270,7 +287,9 @@ async def ttk_check(message: Message) -> None:
     from collections import Counter
 
     title_counts = Counter(
-        str(item.get("title") or "").strip().lower() for item in store.active_items if item.get("title")
+        str(item.get("title") or "").strip().lower()
+        for item in store.active_items
+        if item.get("title")
     )
     dupes = [title for title, cnt in title_counts.items() if cnt > 1]
     long_cards = 0

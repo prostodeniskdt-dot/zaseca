@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, Awaitable, Callable, Dict
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message, TelegramObject, Update
 
-from bot.config import ADMIN_USER_IDS
+from bot import db
 from bot.content import MSG_NOT_EMPLOYEE
 from bot.middlewares._event import user_from_event
-from bot.storage import load_allowed_users, user_allowed
 
 
 async def _send_not_employee(event: TelegramObject) -> None:
@@ -26,19 +26,27 @@ async def _send_not_employee(event: TelegramObject) -> None:
 class AuthMiddleware(BaseMiddleware):
     async def __call__(
         self,
-        handler: Callable[[TelegramObject, Dict[str, Any]], Awaitable[Any]],
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
         event: TelegramObject,
-        data: Dict[str, Any],
+        data: dict[str, Any],
     ) -> Any:
         user = user_from_event(event)
 
-        # Администратор может добавить первых сотрудников при пустом списке.
-        if user is None or user.id in ADMIN_USER_IDS:
-            return await handler(event, data)
-
-        rules = await load_allowed_users()
-        if not user_allowed(user.id, user.username, rules):
+        msg = event.message if isinstance(event, Update) else event
+        cb = event.callback_query if isinstance(event, Update) else None
+        chat = getattr(cb.message if cb else msg, "chat", None)
+        if not user or not chat:
+            return None
+        cmd = (getattr(msg, "text", None) or "").split("@")[0]
+        if cmd in ("/id", "/chatid"):
+            await msg.answer(f"ID чата <code>{chat.id}</code>")
+            return None
+        if chat.type != "private":
+            return None
+        role = db.role(user.id, user.username)
+        if not role:
             await _send_not_employee(event)
             return None
-
+        data["level"] = role
+        db.put("names", user.id, user.full_name)
         return await handler(event, data)

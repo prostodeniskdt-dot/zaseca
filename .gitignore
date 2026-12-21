@@ -13,3 +13,7 @@ data/*
 ttk_seed_data*.json
 *.log
 app-logs-*.txt
+*.sqlite3*
+*.enc
+*.xlsx
+.ruff_cache/

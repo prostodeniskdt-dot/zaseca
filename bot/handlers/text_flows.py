@@ -11,16 +11,15 @@ from bot.content import (
     CLOSING_TEXT_PROMPTS,
 )
 from bot.handlers.constants import MENU_BUTTONS
-from bot.handlers.ttk import handle_ttk_search
-from bot.handlers.menu import handle_menu_press
 from bot.handlers.helpers import reset_session
+from bot.handlers.menu import handle_menu_press
 from bot.handlers.prompts import (
     send_closing_text_prompt,
     send_invoices_prompt,
-    send_line_rating,
     send_move_prompt,
     send_write_off_prompt,
 )
+from bot.handlers.ttk import handle_ttk_search
 from bot.keyboards import main_menu_reply
 from bot.report_delivery import deliver_report
 from bot.reports import send_closing_report, send_move_report
@@ -78,7 +77,36 @@ async def on_text(message: Message, session: dict[str, Any]) -> None:
                 ),
             )
             if not ok:
+                answers.pop()
                 return
+            from bot import db
+            from bot.work.ui import buttons, report
+
+            if len(answers) >= 4:
+                for index, kind in ((2, "HANDOVER"), (3, "PURCHASES")):
+                    if answers[index].strip().lower() not in (
+                        "нет",
+                        "-",
+                        "—",
+                        "ничего",
+                    ):
+                        text = answers[index][:500]
+                        if kind == "HANDOVER":
+                            db.add("entries", kind=kind, uid=u.id, text=text)
+                        try:
+                            await report(
+                                message.bot, kind, f"Из закрытия · {u.id}\n{text}"
+                            )
+                        except Exception:
+                            logger.exception("Не отправлена заметка закрытия")
+                            await message.answer(
+                                "Не удалось переслать заметку. Основной отчёт доставлен."
+                            )
+                if answers[3].strip().lower() not in ("нет", "-", "—", "ничего"):
+                    await message.answer(
+                        "Внести товар в список закупок?",
+                        reply_markup=buttons([("Добавить позицию", "need")]),
+                    )
             logger.info("flow_done flow=closing user_id=%s", u.id)
             await message.answer(
                 "Отчёт по закрытию отправлен в группу администратора. Спасибо! 🌙",
@@ -107,7 +135,9 @@ async def on_text(message: Message, session: dict[str, Any]) -> None:
         return
 
     if flow == "invoices_photos":
-        await message.answer("Нужно отправить фото. Два фото: наименование и печать/подпись 📸")
+        await message.answer(
+            "Нужно отправить фото. Два фото: наименование и печать/подпись 📸"
+        )
         return
 
     if flow == "move_what":
@@ -183,7 +213,9 @@ async def on_text(message: Message, session: dict[str, Any]) -> None:
         return
 
     if flow == "line_rating":
-        await message.answer("Сейчас нужно нажать оценку кнопками под предыдущим сообщением ⭐")
+        await message.answer(
+            "Сейчас нужно нажать оценку кнопками под предыдущим сообщением ⭐"
+        )
         return
 
     await message.answer(

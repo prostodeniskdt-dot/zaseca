@@ -12,7 +12,7 @@ from bot.content import (
     OPENING_ITEMS,
     opening_photos_required,
 )
-from bot.handlers.helpers import largest_photo_file_id
+from bot.handlers.helpers import largest_photo_file_id, reset_session
 from bot.handlers.prompts import (
     send_closing_photo_prompt,
     send_closing_text_prompt,
@@ -29,7 +29,6 @@ from bot.reports import (
     send_write_off_report,
 )
 from bot.shift_reminders import record_opening_completed
-from bot.handlers.helpers import reset_session
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -73,15 +72,22 @@ async def on_photo(message: Message, session: dict[str, Any]) -> None:
                 flow="opening",
                 user_id=u_local.id,
                 reply_to=message,
-                report=lambda: send_opening_report(message.bot, u_local, OPENING_ITEMS, opening_local),
+                report=lambda: send_opening_report(
+                    message.bot, u_local, OPENING_ITEMS, opening_local
+                ),
                 bad_request_detail=(
                     "Не удалось отправить отчёт в группу. Убедитесь, что бот добавлен в группу и может писать. "
                     "ID группы в переменных должен быть с минусом."
                 ),
             )
             if not ok:
+                session["step"] = i
+                session["opening"].pop()
+                session["opening_item_photos"] = buf[:-1]
                 return
-            await record_opening_completed(message.from_user.id, message.from_user.username)
+            await record_opening_completed(
+                message.from_user.id, message.from_user.username
+            )
             logger.info(
                 "flow_done flow=opening user_id=%s",
                 message.from_user.id,
@@ -95,7 +101,9 @@ async def on_photo(message: Message, session: dict[str, Any]) -> None:
 
     if flow == "closing_photo":
         i = session["step"]
-        session["closing_photos"].append({"file_id": fid, "caption": message.caption or ""})
+        session["closing_photos"].append(
+            {"file_id": fid, "caption": message.caption or ""}
+        )
         session["step"] = i + 1
         if session["step"] < len(CLOSING_PHOTO_ITEMS):
             await send_closing_photo_prompt(message, session)
@@ -107,7 +115,9 @@ async def on_photo(message: Message, session: dict[str, Any]) -> None:
 
     if flow == "line_photo":
         i = session["step"]
-        session["line_photos"].append({"file_id": fid, "caption": message.caption or ""})
+        session["line_photos"].append(
+            {"file_id": fid, "caption": message.caption or ""}
+        )
         session["step"] = i + 1
         if session["step"] < len(LINE_PHOTO_ITEMS):
             await send_line_photo_prompt(message, session)
@@ -136,16 +146,20 @@ async def on_photo(message: Message, session: dict[str, Any]) -> None:
             flow="invoices_photos",
             user_id=message.from_user.id,
             reply_to=message,
-            report=lambda u=message.from_user, p=photos[:2], i2=inv: send_invoices_report(
-                message.bot,
-                u,
-                str(i2.get("product", "")),
-                str(i2.get("supplier", "")),
-                str(i2.get("date", "")),
-                p,
+            report=lambda u=message.from_user, p=photos[:2], i2=inv: (
+                send_invoices_report(
+                    message.bot,
+                    u,
+                    str(i2.get("product", "")),
+                    str(i2.get("supplier", "")),
+                    str(i2.get("date", "")),
+                    p,
+                    i2.get("details", ""),
+                )
             ),
         )
         if not ok:
+            photos.pop()
             return
         logger.info("flow_done flow=invoices user_id=%s", message.from_user.id)
         await message.answer(
