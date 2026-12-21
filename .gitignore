@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+.tools/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+data/*
+!data/allowed_users.example.json
+ttk_seed_data*.json
+*.log
+app-logs-*.txt

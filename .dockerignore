@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!bot/
+!bot/**
+!data/
+data/**
+!data/allowed_users.example.json
+**/__pycache__/
+**/*.pyc

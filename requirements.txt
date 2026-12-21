@@ -1,0 +1,8 @@
+# Python 3.11+ (для datetime.UTC).
+aiogram==3.24.0
+aiofiles>=23.2.1,<26.0
+fastapi>=0.115.0,<0.122.0
+python-dotenv>=1.0.1
+tzdata>=2024.1
+pydantic>=2.11.0,<2.13
+uvicorn[standard]>=0.30.0,<0.39.0
