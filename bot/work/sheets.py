@@ -14,7 +14,7 @@ from openpyxl.utils import get_column_letter
 from bot import db
 from bot.work.purchases import number, update_price
 from bot.work.schedule import parse, validate
-from bot.work.ui import action, direct, require
+from bot.work.ui import InputError, action, direct, require
 
 HEADERS = {
     "shifts": ["Telegram ID", "Дата", "Начало", "Конец", "Роль на смене"],
@@ -161,13 +161,12 @@ def build(kind, rows):
                 }
                 if key in data and data[key]["price"] != changes[key]["price"]:
                     details.append(f"{title} · {data[key]['price']} → {price} ₽")
+        except InputError as exc:
+            raise InputError(f"Строка {idx}. {exc}") from exc
         except (ValueError, KeyError, OverflowError):
             raise ValueError(f"Ошибка в строке {idx}. Проверьте ID, значения и дубли.")
     if kind == "shifts":
-        try:
-            validate({**data, **changes})
-        except ValueError:
-            raise ValueError("Есть пересечение смен одного сотрудника.")
+        validate({**data, **changes})
     return {
         k: v
         for k, v in changes.items()

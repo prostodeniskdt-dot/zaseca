@@ -21,6 +21,10 @@ HOME = {
 }
 
 
+class InputError(ValueError):
+    """Validation message safe to display in the chat."""
+
+
 def action(name, level=1, prompt=None):
     def register(func):
         if name in ACTIONS:
@@ -137,6 +141,11 @@ class Screen:
             return await self.show(prompt + "\n\nОтмена — /cancel")
         try:
             await fn(self)
+        except InputError as e:
+            if prompt:
+                self.session["form"] = code
+                return await self.show(f"{e}\n\n{prompt}\n\nОтмена — /cancel")
+            await self.show(str(e))
         except (ValueError, KeyError, IndexError) as e:
             if isinstance(e, ValueError) and prompt:
                 self.session["form"] = code

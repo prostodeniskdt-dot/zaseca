@@ -400,6 +400,64 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
             sum("Срок истёк" in (getattr(m, "text", "") or "") for m in self.reports), 1
         )
 
+    async def test_manual_shift_unknown_employee_and_retry(self):
+        opening = "123456789 | 25.12.2026 | 11:00 | 23:00 | открытие"
+        closing = "123456789 | 26.12.2026 | 15:00 | 02:00 | закрытие"
+        await self.send(callback="w:newshift")
+        for line in (opening, closing):
+            await self.send(line)
+            self.assertIn("с ID 123456789 нет в команде", self.replies[-1].text)
+        self.assertFalse(db.rows("shifts"))
+        self.assertFalse(self.reports)
+        await self.send(opening.replace("123456789", "Я"))
+        self.assertEqual(next(iter(db.rows("shifts").values()))["uid"], 10)
+        await self.send("/role 123456789 bar")
+        for line in (opening, closing):
+            await self.send(callback="w:newshift")
+            await self.send(line)
+            self.assertEqual(self.replies[-1].text, "Смена добавлена.")
+        times = {
+            (s["start"], s["end"])
+            for s in db.rows("shifts").values()
+            if s["uid"] == 123456789
+        }
+        self.assertEqual(
+            times,
+            {
+                ("2026-12-25T11:00", "2026-12-25T23:00"),
+                ("2026-12-26T15:00", "2026-12-27T02:00"),
+            },
+        )
+
+    async def test_manual_shift_errors_keep_form_open(self):
+        await self.send(callback="w:newshift")
+        await self.send("я | 26.12.2026 | 15:00 | 02:00 | Закрытие")
+        await self.send(callback="w:newshift")
+        for line, reason in [
+            ("я | 26.12.2026", "пять полей"),
+            ("@user | 27.12.2026 | 10:00 | 22:00 | смена", "числовой"),
+            ("я | 31.02.2026 | 10:00 | 22:00 | смена", "дату"),
+            ("я | 27.12.2026 | 25:00 | 22:00 | смена", "время"),
+            ("я | 27.12.2026 | 12:00 | 12:00 | смена", "совпадают"),
+            ("я | 27.12.2026 | 10:00 | 22:00 | выход", "тип смены"),
+            ("я | 26.12.2026 | 10:00 | 12:00 | смена", "уже есть смена"),
+            ("я | 27.12.2026 | 01:00 | 12:00 | смена", "пересекаются"),
+        ]:
+            await self.send(line)
+            self.assertIn(reason, self.replies[-1].text)
+            self.assertEqual(len(db.rows("shifts")), 1)
+        await self.send("я | 27.12.2026 | 02:00 | 12:00 | смена")
+        self.assertEqual(len(db.rows("shifts")), 2)
+
+    async def test_excel_unknown_employee_reports_row(self):
+        from bot.work.sheets import build
+
+        with self.assertRaisesRegex(ValueError, "Строка 7.*ID 123456789 нет в команде"):
+            build(
+                "shifts",
+                [(7, ["123456789", "25.12.2026", "11:00", "23:00", "открытие"])],
+            )
+
     async def test_excel_and_swaps(self):
         from bot.work.sheets import excel, read_excel
 

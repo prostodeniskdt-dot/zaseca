@@ -2,16 +2,42 @@ from datetime import datetime, timedelta
 
 from bot import config as cfg
 from bot import db
-from bot.work.ui import action, direct, fields, require
+from bot.work.ui import InputError, action, direct, fields, require
 
 
 def parse(uid, day, start, end, duty):
+    if not str(uid).isdecimal() or len(str(uid)) > 16 or not 0 < int(uid) < 2**53:
+        raise InputError(
+            "Нужен числовой Telegram ID сотрудника. Его можно узнать по /id в личке с ботом."
+        )
     uid = int(uid)
-    require(db.role(uid) and duty in ("открытие", "закрытие", "смена", "оба"))
-    a = datetime.strptime(day + " " + start, "%d.%m.%Y %H:%M")
-    b = datetime.strptime(day + " " + end, "%d.%m.%Y %H:%M")
-    require(a != b)
+    if not db.role(uid):
+        raise InputError(
+            f"Сотрудника с ID {uid} нет в команде. Проверьте ID в разделе «Профиль → Сотрудники и роли»."
+        )
+    duty = duty.casefold()
+    if duty not in ("открытие", "закрытие", "смена", "оба"):
+        raise InputError("Укажите тип смены — открытие, закрытие, смена или оба.")
+    try:
+        date = datetime.strptime(day, "%d.%m.%Y").date()
+    except ValueError:
+        raise InputError(
+            "Проверьте дату смены. Нужна существующая дата в формате ДД.ММ.ГГГГ."
+        ) from None
+    try:
+        a = datetime.combine(date, datetime.strptime(start, "%H:%M").time())
+        b = datetime.combine(date, datetime.strptime(end, "%H:%M").time())
+    except ValueError:
+        raise InputError(
+            "Проверьте время начала и конца смены. Используйте формат ЧЧ:ММ, от 00:00 до 23:59."
+        ) from None
+    if a == b:
+        raise InputError("Начало и конец смены совпадают. Укажите разное время.")
     if b < a:
+        if date == datetime.max.date():
+            raise InputError(
+                "Дата окончания ночной смены выходит за допустимые пределы."
+            )
         b += timedelta(days=1)
     return {
         "uid": uid,
@@ -23,13 +49,19 @@ def parse(uid, day, start, end, duty):
 
 def validate(shifts):
     last = {}
-    days = set()
     for s in sorted(shifts.values(), key=lambda x: x["start"]):
         uid = s["uid"]
-        day = (uid, s["start"][:10])
-        require(day not in days and s["start"] >= last.get(uid, ""))
-        days.add(day)
-        last[uid] = s["end"]
+        previous = last.get(uid)
+        if previous:
+            if s["start"][:10] == previous["start"][:10]:
+                raise InputError(
+                    f"На эту дату уже есть смена. У сотрудника может быть одна смена в день.\n{describe(previous)}\n{describe(s)}"
+                )
+            if s["start"] < previous["end"]:
+                raise InputError(
+                    f"Смены пересекаются. Проверьте время.\n{describe(previous)}\n{describe(s)}"
+                )
+        last[uid] = s
 
 
 def describe(s):
@@ -115,16 +147,18 @@ async def today(c):
 @action(
     "newshift",
     3,
-    "ID | дата | начало | конец | открытие, закрытие, смена или оба\n123456 | 27.12.2026 | 15:00 | 02:00 | закрытие",
+    "Для себя напишите «я», для коллеги укажите его Telegram ID из списка команды.\n"
+    "ID | дата | начало | конец | открытие, закрытие, смена или оба\n"
+    "я | 27.12.2026 | 15:00 | 02:00 | закрытие",
 )
 async def newshift(c):
-    s = parse(*fields(c.text, 5))
-    require(
-        not any(
-            x["uid"] == s["uid"] and x["start"][:10] == s["start"][:10]
-            for x in db.rows("shifts").values()
-        )
-    )
+    try:
+        employee, *shift = fields(c.text, 5)
+    except ValueError:
+        raise InputError(
+            "Заполните все пять полей и разделите их символом |."
+        ) from None
+    s = parse(c.uid if employee.casefold() == "я" else employee, *shift)
     validate({**db.rows("shifts"), "new": s})
     db.add("shifts", **s)
     text = "📅 Добавлена смена · " + describe(s)
