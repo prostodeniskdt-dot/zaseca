@@ -638,3 +638,22 @@ class BotTest(unittest.IsolatedAsyncioTestCase):
         await self.send(callback="w:sent:" + token, uid=11)
         self.assertFalse(db.rows("orders"))
         self.assertEqual(next(iter(db.rows("cart").values()))["qty"], "3")
+
+    async def test_daily_summary_in_forum_topic(self):
+        from bot.work.notifications import tick
+
+        with (
+            patch.object(
+                db, "now", return_value=datetime(2098, 2, 11, 9, 1, tzinfo=db.TZ)
+            ),
+            patch.object(config, "GROUP_SUMMARY", True),
+            patch.dict(config.CHAT_IDS, SUMMARY=config.ADMIN_GROUP_CHAT_ID),
+            patch.dict(config.THREADS, SUMMARY=39),
+        ):
+            await tick(main.bot)
+            await tick(main.bot)
+            self.assertEqual(len(self.reports), 1)
+            self.assertEqual(self.reports[0].message_thread_id, 39)
+            self.assertEqual(len(self.outbound(10)), 1)
+            await self.send("/routes")
+            self.assertIn("Сводка · -900 · тема 39", self.replies[-1].text)
